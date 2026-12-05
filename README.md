@@ -1,24 +1,84 @@
-# Report
+# Bakery AIAP Forecasting Pipeline
 
-## 1. Forecast metric
-**Metric:** Poisson Deviance (used as the loss function in the HistGradientBoostingRegressor).
-**Why it suits the kitchen:** The kitchen plans by physical pieces (counts). Poisson deviance is specifically designed for count data, ensuring the model never predicts negative buns and properly penalizes underestimating high-volume days. 
-**My estimate of its value over the four weeks in holdout:** *(Insert your best guess here, or just leave it as "Low Poisson Deviance")*
+## Run
 
-## 2. Mismatch cost
-**My estimate of the total mismatch cost:** *(Calculate this! In Colab, run: `sales_clean['lost_margin'] = np.maximum(sales_clean['true_demand'] - (sales_clean['trays_received']*12), 0) * (sales_clean['price_sgd'] - sales_clean['unit_cost_sgd'])` and `sales_clean['wasted_cost'] = np.maximum((sales_clean['trays_received']*12) - sales_clean['units_sold'], 0) * sales_clean['unit_cost_sgd']`. Sum them up, divide by the number of days, and multiply by 28 to get your estimate).*
+From the repository root, run:
 
-## 3. Data problems
-**Problem 1: Censored Demand (Stockouts).** 
-When `units_sold` equaled `trays_received * 12`, the outlet sold out. The recorded sales undercounted actual demand. I created a `true_demand` column that added a 15% buffer to these stockout days to prevent the model from under-forecasting.
+```bash
+uv sync
+uv run bash run.sh
+```
 
-**Problem 2: Manual Entry Errors (`keyed_in == 1`).**
-When supervisors manually typed totals, 5% of these entries exceeded physical tray capacity (e.g., selling 50 buns when only 24 were delivered). I filtered out these impossible physical violations and replaced them with the rolling median for that specific outlet and item.
+`run.sh` checks for `bakery.db` and runs `pipeline.py`. The pipeline writes
+`submission.csv` in the repository root.
 
-## 4. How I got my estimates
-I engineered calendar features (day of week, weekend, holidays) and trained a HistGradientBoostingRegressor with Poisson loss. To calculate trays, I applied the **Newsvendor critical fractile**. I calculated the underage cost (lost margin = price - cost) and overage cost (wasted cost). I then used the normal distribution of the model's residuals to find the exact number of trays (floor vs ceiling) that mathematically minimized the total mismatch cost.
+## Data audit
 
-## 5. How I used AI tools
-I used Gemini in Google Colab as a pair-programmer. 
-*   **Data Cleaning:** I instructed Gemini to write the Pandas logic to detect capacity violations in `keyed_in` entries and replace them with medians.
-*   **Newsvendor Math:** I asked Gemini to generate the Python code for the Newsvendor optimization, using `scipy.stats.norm`. I reviewed the math to ensure the critical fractile (cu / (cu + co)) was applied correctly to the predicted means and variances.
+The SQLite source contains 436,800 sales rows (40 outlets, 30 items) and 33,600
+holdout rows. The model uses the specified 12-unit tray capacity for all 30
+items. It excludes 840 zero-tray non-delivery observations from training and
+repairs 30 manual (`keyed_in == 1`) entries above physical capacity by
+substituting the rounded, capacity-capped outlet-item median.
+
+Under the pipeline's strict censoring condition
+`units_sold >= 12 * trays_received`, 136,527 of 435,960 delivery observations
+are censored (31.32%). A broader diagnostic counting observations within 2% of
+capacity is 32.02%. These source-data counts differ slightly from the requested
+31.96% estimate; the strict threshold used by the EM model is the one stated
+above.
+
+## Modeling and inventory decisions
+
+The `HistGradientBoostingRegressor` uses Poisson loss. Two EM updates estimate
+right-censored demand using the truncated-normal conditional expectation
+`E[D | D >= capacity]`. Calendar features use pandas `dt.day_of_week`; the
+features also include unit margin, promotion/holiday interactions, and a
+historical outlet-item-weekday mean computed only from earlier observations.
+This keeps target-derived features out of the same day's prediction.
+
+Inventory uncertainty is estimated from out-of-sample residuals for each
+`(outlet_id, item_id)` using an earlier 28-day calibration window. The
+Newsvendor costs are `Cu = price - cost` and `Co = cost`; the optimizer
+evaluates the discrete floor/ceiling tray counts around the normal critical
+fractile and chooses the lower expected mismatch cost.
+
+## Out-of-time validation
+
+Validation covers 2026-08-03 through 2026-08-30 (28 days, 33,600
+outlet-item-day rows). The model scores against observed sales when uncensored
+and EM-conditional expected demand for stockout rows; costs and service level
+use that same estimated demand.
+
+| Metric | Result |
+| --- | ---: |
+| MAE | 6.779582 units |
+| RMSE | 8.716024 units |
+| R2 | 0.845532 |
+| Weekday-baseline MAE | 7.138671 units |
+| Realized mismatch cost | SGD 185,361.015674 |
+| EM-demand perfect-foresight discrete floor | SGD 79,934.449766 |
+| Mean recommended trays | 3.911458 |
+| Achieved service level | 95.912436% |
+
+The validation MAE is 0.359089 units lower than the weekday baseline. The
+task's SGD 76,884 reference floor is also reproduced (SGD 76,883.530000 before
+rounding) by the separate historical convention of treating sales within 2% of
+capacity as stockouts and applying a 15% uplift. It is not the EM-demand floor
+above: the two floors use different demand estimates. Because censored demand
+is latent, both validation costs are estimates rather than observed hidden
+demand costs.
+
+## Submission checks
+
+The generated CSV has exactly `date, outlet_id, item_id, predicted_demand,
+trays`, 33,600 rows, no nulls, and `int64` tray values. `bakery.db`,
+`submission.csv`, `.venv/`, and `__pycache__/` are ignored by Git.
+
+## AI Tooling Disclosure
+
+GitHub Copilot Agent assisted with pipeline implementation and documentation.
+An LLM consistency audit compared the censoring and capacity rules, leakage
+controls, Newsvendor formulas, and requested output schema against the
+implemented code. Source counts were independently checked with SQLite; the
+final pipeline was run with `uv run bash run.sh`, and its submission shape,
+null count, and tray dtype were verified.

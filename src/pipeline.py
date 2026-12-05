@@ -11,8 +11,8 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
 
-ROOT = Path(__file__).resolve().parent
-DATABASE = ROOT / "bakery.db"
+ROOT = Path(__file__).resolve().parents[1]
+DATABASE = ROOT / "data" / "bakery.db"
 SUBMISSION = ROOT / "submission.csv"
 UNITS_PER_TRAY = 12
 BACKTEST_START = pd.Timestamp("2026-08-03")

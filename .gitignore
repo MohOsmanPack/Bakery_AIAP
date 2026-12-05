@@ -1,4 +1,4 @@
-bakery.db
-submission.csv
+data/
 .venv/
 __pycache__/
+!submission.csv
